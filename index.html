@@ -239,7 +239,7 @@ async function writeDay(zip,date,entries,divisor){
   zip.file(sh.path,xml.replace(/(<f>[\s\S]*?<\/f>)<v>[\s\S]*?<\/v>/g,'$1'));
   await dropCalcChain(zip);
   let wb=await zip.file('xl/workbook.xml').async('string');
-  wb=/<calcPr/.test(wb)?wb.replace(/<calcPr\b([^>]*)/,(_,a)=>'<calcPr'+(a.includes('fullCalcOnLoad')?a.replace(/fullCalcOnLoad="[^"]*"/,'fullCalcOnLoad="1"'):a+' fullCalcOnLoad="1"')):wb.replace('</workbook>','<calcPr fullCalcOnLoad="1"/></workbook>');
+  wb=/<calcPr/.test(wb)?wb.replace(/<calcPr\b([^>]*?)(\/?)>/,(_,a,sl)=>'<calcPr'+(a.includes('fullCalcOnLoad')?a.replace(/fullCalcOnLoad="[^"]*"/,'fullCalcOnLoad="1"'):a+' fullCalcOnLoad="1"')+sl+'>'):wb.replace('</workbook>','<calcPr fullCalcOnLoad="1"/></workbook>');
   zip.file('xl/workbook.xml',wb);
   return sh.name;
 }
