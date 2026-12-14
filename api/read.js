@@ -104,37 +104,69 @@ async function callAnthropic(key, prompt, images) {
   return extractJson(text);
 }
 
+function rankGeminiModels(models) {
+  const excluded = /-(tts|image|audio|live|embedding|customtools|robotics|computer-use)|native-audio|imagen|veo|lyria|aqa/i;
+  const usable = (models || [])
+    .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map((m) => String(m.name || '').replace(/^models\//, ''))
+    .filter((name) => /^gemini-/i.test(name) && !excluded.test(name));
+
+  const score = (n) => {
+    let s = 0;
+    const ver = /(\d+(?:\.\d+)?)/.exec(n);
+    if (ver) s += parseFloat(ver[1]) * 100;
+    if (/flash-latest$/i.test(n)) s += 280;
+    if (/flash/i.test(n) && !/lite/i.test(n)) s += 60;
+    else if (/pro/i.test(n)) s += 40;
+    else if (/lite/i.test(n)) s += 20;
+    if (!/(preview|exp|-\d{3,})/i.test(n)) s += 15;
+    return s;
+  };
+
+  return [...new Set(usable)].sort((a, b) => score(b) - score(a));
+}
+
 async function callGemini(key, prompt, images) {
   const parts = [
     ...images.map((data) => ({ inlineData: { mimeType: 'image/jpeg', data } })),
     { text: prompt },
   ];
 
-  const send = async (model) => {
+  const send = async (model, withJsonMime = true) => {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const generationConfig = withJsonMime
+      ? { responseMimeType: 'application/json', temperature: 0.1 }
+      : { temperature: 0.1 };
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
-      }),
+      body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig }),
     });
     const data = await res.json().catch(() => ({}));
     return { res, data };
   };
 
-  let model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  let { res, data } = await send(model);
+  const retryableModelError = (res, data) => {
+    const msg = String(data.error?.message || '');
+    return res.status === 404 || /not enabled|not supported|modality|not found/i.test(msg);
+  };
 
-  if (res.status === 404 && !process.env.GEMINI_MODEL) {
-    const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
-    const listData = await listRes.json().catch(() => ({}));
-    const candidate = (listData.models || []).find(
-      (m) => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini-2\.5-flash|gemini-2\.5|gemini-flash/i.test(m.name)
-    );
-    if (candidate?.name) {
-      ({ res, data } = await send(candidate.name.replace(/^models\//, '')));
+  let res, data;
+  if (process.env.GEMINI_MODEL) {
+    ({ res, data } = await send(process.env.GEMINI_MODEL));
+  } else {
+    ({ res, data } = await send('gemini-2.5-flash'));
+    if (!res.ok && retryableModelError(res, data)) {
+      const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+      const listData = await listRes.json().catch(() => ({}));
+      const candidates = rankGeminiModels(listData.models).filter((m) => m !== 'gemini-2.5-flash');
+      for (const candidate of candidates.slice(0, 6)) {
+        ({ res, data } = await send(candidate));
+        if (res.status === 400 && /json|mime/i.test(String(data.error?.message || ''))) {
+          ({ res, data } = await send(candidate, false));
+        }
+        if (res.ok || !retryableModelError(res, data)) break;
+      }
     }
   }
 
