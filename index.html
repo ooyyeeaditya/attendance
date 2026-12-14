@@ -177,10 +177,33 @@ function expandSharedFormulas(xml){
     const fm=/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/.exec(body);
     if(!fm||!/\bt="shared"/.test(fm[1]))return full;
     const si=/\bsi="(\d+)"/.exec(fm[1])?.[1],m=masters[si];
-    if(!m)return full;
+    if(!m)return `<c r="${c}${r}"${attr}>${body.replace(fm[0],'')}</c>`;
     const f=shiftFormula(m.formula,colN(c)-m.col,+r-m.row);
     return `<c r="${c}${r}"${attr}>${body.replace(fm[0],`<f>${f.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</f>`)}</c>`;
   });
+}
+function fixCalcPr(wb){
+  if(!/<calcPr/.test(wb))return wb.replace('</workbook>','<calcPr fullCalcOnLoad="1"/></workbook>');
+  const closed=/<\/calcPr>/.test(wb);
+  return wb.replace(/<calcPr\b([^>]*?)(\/?)>/,(_,a,sl)=>{
+    const c=a.replace(/\s*\/\s*/g,' ').trimEnd();
+    const out='<calcPr'+(c.includes('fullCalcOnLoad')?c.replace(/fullCalcOnLoad="[^"]*"/,'fullCalcOnLoad="1"'):c+' fullCalcOnLoad="1"');
+    return out+(closed?sl:'/')+'>';
+  });
+}
+async function healWorkbook(zip){
+  let changed=false;
+  const wbF=zip.file('xl/workbook.xml');
+  if(wbF){const wb=await wbF.async('string');if(/<calcPr[^>]*\/\s+fullCalcOnLoad/.test(wb)){zip.file('xl/workbook.xml',fixCalcPr(wb));changed=true;}}
+  const relF=zip.file('xl/_rels/workbook.xml.rels');
+  if(relF){const r=await relF.async('string'),nr=r.replace(/Target="\/xl\/(worksheets\/att\d+\.xml)"/g,'Target="$1"');if(nr!==r){zip.file('xl/_rels/workbook.xml.rels',nr);changed=true;}}
+  for(const s of await sheets(zip)){
+    const f=zip.file(s.path);if(!f)continue;
+    const x=await f.async('string');
+    if(/t="shared"/.test(x)){const nx=expandSharedFormulas(x);if(nx!==x){zip.file(s.path,nx);changed=true;}}
+  }
+  if(changed)await dropCalcChain(zip);
+  return changed;
 }
 async function dropCalcChain(zip){
   zip.remove('xl/calcChain.xml');
@@ -205,18 +228,22 @@ async function monthSheet(zip,y,m){
   const found=all.find(s=>{const p=parseMonth(s.name);return p?(p.y===y&&p.m===m):s.name.trim().toLowerCase()===want.toLowerCase();});
   if(found)return found;
   const src=[...all].sort((a,b)=>sheetNum(b.name)-sheetNum(a.name))[0]||all[all.length-1];
-  const n=all.length+1,path=`xl/worksheets/att${n}.xml`;
-  let xml=expandSharedFormulas(await zip.file(src.path).async('string'));
+  const wb=await zip.file('xl/workbook.xml').async('string');
+  const rel=await zip.file('xl/_rels/workbook.xml.rels').async('string');
+  let n=all.length+1;while(zip.file(`xl/worksheets/att${n}.xml`)||rel.includes(`Id="rIdA${n}"`))n++;
+  const path=`xl/worksheets/att${n}.xml`;
+  let xml=expandSharedFormulas(await zip.file(src.path).async('string'))
+    .replace(/<(?:drawing|legacyDrawing|tableParts|oleObjects|controls)\b[^>]*(?:\/>|>[\s\S]*?<\/\w+>)/g,'')
+    .replace(/(<pageSetup\b[^>]*?)\s+r:id="[^"]*"/g,'$1');
   zip.file(path,xml);
   const cells=await readCells(zip,path),{dayCol,staff}=layout(cells);
   for(const s of staff)for(const c of Object.values(dayCol))if(cells[c+s.row])xml=setCell(xml,c+s.row,'');
   for(const k in cells)if(/^[BC]1$/.test(k)&&cells[k].v>40000)xml=setCell(xml,k,`<v>${Date.UTC(y,m-1,1)/864e5+25569}</v>`);
   zip.file(path,xml.replace(/ tabSelected="(1|true)"/,''));
-  const wb=await zip.file('xl/workbook.xml').async('string');
   const sid=Math.max(100,...[...wb.matchAll(/sheetId="(\d+)"/g)].map(x=>+x[1]))+1;
   const edit=async(p,a,b)=>zip.file(p,(await zip.file(p).async('string')).replace(a,b+a));
   await edit('xl/workbook.xml','</sheets>',`<sheet name="${esc(want)}" sheetId="${sid}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdA${n}"/>`);
-  await edit('xl/_rels/workbook.xml.rels','</Relationships>',`<Relationship Id="rIdA${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/${path}"/>`);
+  await edit('xl/_rels/workbook.xml.rels','</Relationships>',`<Relationship Id="rIdA${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/att${n}.xml"/>`);
   await edit('[Content_Types].xml','</Types>',`<Override PartName="/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`);
   return {name:want,path};
 }
@@ -238,9 +265,7 @@ async function writeDay(zip,date,entries,divisor){
   }
   zip.file(sh.path,xml.replace(/(<f>[\s\S]*?<\/f>)<v>[\s\S]*?<\/v>/g,'$1'));
   await dropCalcChain(zip);
-  let wb=await zip.file('xl/workbook.xml').async('string');
-  wb=/<calcPr/.test(wb)?wb.replace(/<calcPr\b([^>]*?)(\/?)>/,(_,a,sl)=>'<calcPr'+(a.includes('fullCalcOnLoad')?a.replace(/fullCalcOnLoad="[^"]*"/,'fullCalcOnLoad="1"'):a+' fullCalcOnLoad="1"')+sl+'>'):wb.replace('</workbook>','<calcPr fullCalcOnLoad="1"/></workbook>');
-  zip.file('xl/workbook.xml',wb);
+  zip.file('xl/workbook.xml',fixCalcPr(await zip.file('xl/workbook.xml').async('string')));
   return sh.name;
 }
 const dmy=d=>d.split('-').reverse().join('-');
@@ -397,6 +422,7 @@ function syncMonths(list,pick){
 }
 async function open(data,opts){
   zip=await JSZip.loadAsync(data,opts);
+  const healed=await healWorkbook(zip);
   const made=await autoMonth(zip,new Date(),$('div').value);
   const all=await sortedSheets(zip),dated=all.filter(s=>sheetNum(s.name)>0);
   const list=dated.length?dated:all;
@@ -406,7 +432,7 @@ async function open(data,opts){
   const now=new Date(),nowNum=now.getFullYear()*12+now.getMonth()+1;
   const cur=list.find(s=>sheetNum(s.name)===nowNum)||latestSheet;
   syncMonths(list,cur.name);
-  await showSalary();await grid();return made;
+  await showSalary();await grid();return made||healed;
 }
 async function showSalary(){
   if(!zip)return;
