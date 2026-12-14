@@ -35,8 +35,9 @@ button.go{background:var(--acc);color:#fff;border:0}.x{overflow-x:auto}table{bor
 <section id=trend><h2 id=dl2>Daily present count</h2><div id=bars></div></section>
 <section id=desk><h2>Excel file on your computer</h2><p id=dstat>To let Ctrl+S update your Desktop Excel directly, open this as a desktop app from the Claude desktop app.</p><p><button class=go id=inst hidden>Install desktop app</button></p><p id=dform hidden><input id=path size=42> <button class=go id=link>Connect this file</button></p></section>
 <section id=master><h2>Step 1: Upload your master Excel (.xlsx)</h2><input type=file id=xl accept=.xlsx> <button id=dl>Download updated Excel</button></section>
+<section id=aibox hidden><h2>AI Sheet Reader (for reading photos)</h2><p id=aistat>Optional if already set in Vercel (GEMINI_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY). Paste an API key here to save it in this browser:</p><p style="display:flex;gap:8px;flex-wrap:wrap"><select id=aiprov><option value=auto>Auto-detect</option><option value=gemini>Gemini</option><option value=anthropic>Claude (Anthropic)</option><option value=openai>OpenAI</option></select><input id=aikey type=password placeholder="Paste Gemini / Claude / OpenAI API key" style="flex:1;min-width:220px"><button class=go id=aisave type=button>Save key</button><button id=aiclear type=button>Clear</button></p></section>
 <section id=up><h2>Today’s attendance (photo, PDF, Word, Excel, CSV)</h2><input type=file id=ph multiple accept="image/*,.pdf,.docx,.xlsx,.csv,.txt">
-<p>Drag and drop attendance sheets anywhere on this page, or choose files. You can add several sites at once.</p><div id=rev></div></section>
+<p>Drag and drop attendance sheets anywhere on this page, or choose files. You can add several sites at once.</p><div id=aibanner hidden style="background:var(--warn);padding:12px 14px;border-radius:14px;margin:10px 0"><b>AI reader needs an API key:</b> Add <code>GEMINI_API_KEY</code> (or <code>ANTHROPIC_API_KEY</code> / <code>OPENAI_API_KEY</code>) in Vercel Environment Variables, or <button id=aiopen type=button class=go style="padding:4px 12px">Paste API key in Settings</button></div><div id=rev></div></section>
 <section id=chg hidden><h2>Changes waiting to be saved</h2><div class=x><table id=diff></table></div><p><button class=go id=save>Save (Ctrl+S)</button> <button id=drop>Discard</button></p></section>
 <section id=pay><h2>Monthly salary</h2><select id=mon></select> <select id=div><option value=30>Salary ÷ 30 (as in your Excel)</option><option value=month>Salary ÷ days in month</option></select><div class=x><table id=sal></table></div></section>
 <section id=reg><p id=sum style="font-weight:600"></p><p><button class=go id=save2 hidden>Save (Ctrl+S)</button></p><h2><span id=month></span> register: tap a day to change it (P → H → L → A → blank), or edit monthly salary</h2><div class=x><table id=grid></table></div></section>
@@ -257,7 +258,7 @@ async function daily(zip,name){
     return {d:+d,P:n('P'),H:n('H'),off:n('L')+n('A')};}).filter(x=>x.P+x.H+x.off);
 }
 
-const PAGES={home:['stats','pay','trend'],upload:['up'],register:['reg','chg'],settings:['desk','master']};
+const PAGES={home:['stats','pay','trend'],upload:['up'],register:['reg','chg'],settings:['desk','master','aibox']};
 function show(page){for(const k in PAGES)for(const id of PAGES[k])document.getElementById(id).classList.toggle('off',k!==page&&!(id==='master'&&!zip));
   document.querySelectorAll('nav button[data-go]').forEach(b=>b.classList.toggle('on',b.dataset.go===page));scrollTo(0,0);}
 let fsapi=null,linked=false,handle=null,fileName='Staff_attendance.xlsx',web=null;
@@ -370,7 +371,7 @@ function review(res,label){
 const PROMPT=`Read this daily attendance document. Its layout, column order, language and wording may differ from site to site: work out from the headings which column is the name, in time and signature or status. Map present to P and absent or leave to L. If it covers several dates, return an empty rows list. Use only the main fully visible page; ignore any neighbouring page. Dates are usually DD/MM/YY. For every row that has a printed or written employee name return the name, the handwritten In Time (HH:MM, "" if empty) and what is in the FIRST Signature column: "blank", "L", "P", "signed" (any signature or other writing) or "unclear" (cannot tell, e.g. L versus signature). Check each row's line carefully so signatures are not shifted to the wrong row. Never guess. Reply with JSON only: {"date":"YYYY-MM-DD","site":"","rows":[{"name":"","inTime":"","signature":""}]}`;
 async function parts(f){
   const n=f.name.toLowerCase();
-  if(f.type.startsWith('image/'))return [{images:[f]}];
+  if(f.type.startsWith('image/')||/\.(jpe?g|png|webp|gif|bmp|jfif)$/i.test(n))return [{images:[f]}];
   if(n.endsWith('.pdf')){
     const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise,out=[];
     for(let i=1;i<=pdf.numPages;i++){const pg=await pdf.getPage(i),v=pg.getViewport({scale:2}),c=el('canvas',{width:v.width,height:v.height});
@@ -529,7 +530,7 @@ $('dl').onclick=async()=>{
   try{await downloads.save({filename:fileName,data:await zip.generateAsync({type:'blob',compression:'DEFLATE'})});}catch(err){say('Download failed: '+err.code);}
 };
 $('mon').onchange=async()=>{pay={};await refresh();};$('div').onchange=async()=>{if(zip){await refresh();say('Divisor changed. It applies to Excel from the next save.');}};
-for(const id of ['master','pay','trend','up','reg','chg','desk'])document.querySelector('main').append($(id));
+for(const id of ['master','aibox','pay','trend','up','reg','chg','desk'])document.querySelector('main').append($(id));
 document.querySelectorAll('nav button[data-go]').forEach(b=>b.onclick=()=>show(b.dataset.go));show('home');
 $('link').onclick=async()=>{try{await loadDisk();say('Desktop Excel connected.');show('home');}catch(err){say('Could not open that file: '+(err.message||err.code)+'. Check the path.');}};
 async function startDesk(){
@@ -543,22 +544,34 @@ async function startDesk(){
 function webAdapters(){
   const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('staff-attendance',1);r.onupgradeneeded=()=>r.result.createObjectStore('s');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
   const run=async(mode,fn)=>{const d=await idb();return new Promise((ok,no)=>{const t=d.transaction('s',mode),q=fn(t.objectStore('s'));t.oncomplete=()=>ok(q.result);t.onerror=t.onabort=()=>no(t.error);});};
-  const small=async blob=>{const im=await createImageBitmap(blob),k=Math.min(1,1600/Math.max(im.width,im.height)),c=el('canvas',{width:Math.round(im.width*k),height:Math.round(im.height*k)});
-    c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.85).split(',')[1];};
+  const small=async blob=>{try{const im=await createImageBitmap(blob),k=Math.min(1,2048/Math.max(im.width,im.height)),c=el('canvas',{width:Math.round(im.width*k),height:Math.round(im.height*k)});
+    c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.9).split(',')[1];}catch{return new Promise((ok,no)=>{const fr=new FileReader();fr.onload=()=>ok(String(fr.result).split(',')[1]);fr.onerror=no;fr.readAsDataURL(blob);});}};
+  const getAi=()=>{try{return {key:localStorage.getItem('ai_key')||'',provider:localStorage.getItem('ai_provider')||'auto'};}catch{return {key:'',provider:'auto'};}};
   return {
     db:{doc:p=>({get:async()=>{const v=await run('readonly',s=>s.get(p));return {exists:!!v,data:()=>v};},set:v=>run('readwrite',s=>s.put(v,p))})},
     user:{id:async()=>'local'},
     downloads:{save:async({filename,data})=>{const a=el('a',{href:URL.createObjectURL(data),download:filename});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000);}},
     sample:{json:async(prompt,o={})=>{
-      const images=await Promise.all((o.images||[]).map(small));
-      const r=await fetch('/api/read',{method:'POST',headers:{'content-type':'application/json','x-app-password':secret},body:JSON.stringify({prompt,images})});
-      const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'reader not available ('+r.status+')');return j;}}
+      const images=await Promise.all((o.images||[]).map(small)),ai=getAi();
+      const headers={'content-type':'application/json','x-app-password':secret};
+      if(ai.key){headers['x-ai-key']=ai.key;headers['x-ai-provider']=ai.provider;}
+      const r=await fetch('/api/read',{method:'POST',headers,body:JSON.stringify({prompt,images})});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok){if(j.code==='NO_AI_KEY')$('aibanner').hidden=false;throw new Error(j.error||'reader not available ('+r.status+')');}
+      $('aibanner').hidden=true;return j;}}
   };
 }
 (async()=>{
   await unlocked;
   web=window.claude?null:webAdapters();
-  if(web)$('desk').hidden=true;
+  if(web){
+    $('desk').hidden=true;$('aibox').hidden=false;
+    show(document.querySelector('nav button.on')?.dataset.go||'home');
+    try{$('aikey').value=localStorage.getItem('ai_key')||'';$('aiprov').value=localStorage.getItem('ai_provider')||'auto';}catch{}
+    $('aisave').onclick=()=>{try{localStorage.setItem('ai_key',$('aikey').value.trim());localStorage.setItem('ai_provider',$('aiprov').value);}catch{}$('aibanner').hidden=true;say('AI API key saved in this browser. Now upload your attendance sheet.');show('upload');};
+    $('aiclear').onclick=()=>{try{localStorage.removeItem('ai_key');localStorage.removeItem('ai_provider');}catch{}$('aikey').value='';$('aiprov').value='auto';say('Saved AI API key cleared.');};
+    $('aiopen').onclick=()=>show('settings');
+  }
   const use=n=>web?web[n]??null:window.claude.use(n);
   [sample,downloads]=await Promise.all([use('sample'),use('downloads')]);
   const db=await use('db'),user=await use('user'),id=await user?.id();
