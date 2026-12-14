@@ -544,8 +544,8 @@ async function startDesk(){
 function webAdapters(){
   const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('staff-attendance',1);r.onupgradeneeded=()=>r.result.createObjectStore('s');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
   const run=async(mode,fn)=>{const d=await idb();return new Promise((ok,no)=>{const t=d.transaction('s',mode),q=fn(t.objectStore('s'));t.oncomplete=()=>ok(q.result);t.onerror=t.onabort=()=>no(t.error);});};
-  const small=async blob=>{try{const im=await createImageBitmap(blob),k=Math.min(1,2048/Math.max(im.width,im.height)),c=el('canvas',{width:Math.round(im.width*k),height:Math.round(im.height*k)});
-    c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.9).split(',')[1];}catch{return new Promise((ok,no)=>{const fr=new FileReader();fr.onload=()=>ok(String(fr.result).split(',')[1]);fr.onerror=no;fr.readAsDataURL(blob);});}};
+  const small=async blob=>{try{const im=await createImageBitmap(blob),k=Math.min(1,1600/Math.max(im.width,im.height)),c=el('canvas',{width:Math.round(im.width*k),height:Math.round(im.height*k)});
+    c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.85).split(',')[1];}catch{return new Promise((ok,no)=>{const fr=new FileReader();fr.onload=()=>ok(String(fr.result).split(',')[1]);fr.onerror=no;fr.readAsDataURL(blob);});}};
   const getAi=()=>{try{return {key:localStorage.getItem('ai_key')||'',provider:localStorage.getItem('ai_provider')||'auto'};}catch{return {key:'',provider:'auto'};}};
   return {
     db:{doc:p=>({get:async()=>{const v=await run('readonly',s=>s.get(p));return {exists:!!v,data:()=>v};},set:v=>run('readwrite',s=>s.put(v,p))})},

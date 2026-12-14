@@ -132,40 +132,68 @@ async function callGemini(key, prompt, images) {
     { text: prompt },
   ];
 
-  const send = async (model, withJsonMime = true) => {
+  const send = async (model, tc, withJsonMime = true, timeoutMs = 20000) => {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    const generationConfig = withJsonMime
-      ? { responseMimeType: 'application/json', temperature: 0.1 }
-      : { temperature: 0.1 };
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig }),
-    });
-    const data = await res.json().catch(() => ({}));
-    return { res, data };
+    const generationConfig = { temperature: 0.1 };
+    if (withJsonMime) generationConfig.responseMimeType = 'application/json';
+    if (tc) generationConfig.thinkingConfig = tc;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { res, data };
+    } catch (err) {
+      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return {
+        res: { ok: false, status: isTimeout ? 504 : 502 },
+        data: { error: { message: isTimeout ? `${model} timed out` : (err.message || 'Network error') } },
+      };
+    }
   };
 
-  const retryableModelError = (res, data) => {
+  const retryableError = (res, data) => {
     const msg = String(data.error?.message || '');
-    return res.status === 404 || /not enabled|not supported|modality|not found/i.test(msg);
+    return [404, 429, 503, 504].includes(res.status) || /not enabled|not supported|modality|not found|high demand|overloaded|timed out/i.test(msg);
+  };
+
+  const tryOne = async (model, tc, timeoutMs = 20000) => {
+    let { res, data } = await send(model, tc, true, timeoutMs);
+    if (res.status === 400 && /thinking|budget|level/i.test(String(data.error?.message || ''))) {
+      ({ res, data } = await send(model, null, true, timeoutMs));
+    }
+    if (res.status === 400 && /json|mime/i.test(String(data.error?.message || ''))) {
+      ({ res, data } = await send(model, tc, false, timeoutMs));
+    }
+    return { res, data };
   };
 
   let res, data;
   if (process.env.GEMINI_MODEL) {
-    ({ res, data } = await send(process.env.GEMINI_MODEL));
+    ({ res, data } = await tryOne(process.env.GEMINI_MODEL, null, 50000));
   } else {
-    ({ res, data } = await send('gemini-2.5-flash'));
-    if (!res.ok && retryableModelError(res, data)) {
+    const preferred = [
+      ['gemini-3.5-flash', { thinkingLevel: 'LOW' }],
+      ['gemini-3.6-flash', { thinkingLevel: 'LOW' }],
+      ['gemini-3.5-flash-lite', { thinkingLevel: 'MINIMAL' }],
+      ['gemini-3.1-flash-lite', { thinkingLevel: 'MINIMAL' }],
+      ['gemini-2.5-flash', { thinkingBudget: 0 }],
+    ];
+    for (const [model, tc] of preferred) {
+      ({ res, data } = await tryOne(model, tc, 18000));
+      if (res.ok || !retryableError(res, data)) break;
+    }
+    if (!res.ok && retryableError(res, data)) {
       const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
       const listData = await listRes.json().catch(() => ({}));
-      const candidates = rankGeminiModels(listData.models).filter((m) => m !== 'gemini-2.5-flash');
-      for (const candidate of candidates.slice(0, 6)) {
-        ({ res, data } = await send(candidate));
-        if (res.status === 400 && /json|mime/i.test(String(data.error?.message || ''))) {
-          ({ res, data } = await send(candidate, false));
-        }
-        if (res.ok || !retryableModelError(res, data)) break;
+      const tried = new Set(preferred.map(([m]) => m));
+      const candidates = rankGeminiModels(listData.models).filter((m) => !tried.has(m));
+      for (const candidate of candidates.slice(0, 3)) {
+        ({ res, data } = await tryOne(candidate, null, 18000));
+        if (res.ok || !retryableError(res, data)) break;
       }
     }
   }
