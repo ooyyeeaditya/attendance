@@ -62,10 +62,11 @@ const CELL=/<c r="([A-Z]+)(\d+)"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
 
 /* ---------- rules ---------- */
 function mark(sig,inTime){
-  if(sig==='L')return 'L';
-  if(sig==='blank')return 'A';
-  if(sig!=='P'&&sig!=='signed')return '';           // unclear: insaan decide kare
-  const m=/^(\d{1,2})[:.](\d{2})/.exec(inTime||'');
+  const s=String(sig||'').trim(),t=String(inTime||'').trim();
+  if(/^l$/i.test(s)||/^leave$/i.test(s)||/^l$/i.test(t))return 'L';
+  if(/^a$/i.test(s)||/^ab(sent)?$/i.test(s)||s==='blank'||/^a$/i.test(t)||/^ab(sent)?$/i.test(t))return 'A';
+  if(!/^(p|present|signed)$/i.test(s))return '';   // unclear: insaan decide kare
+  const m=/^(\d{1,2})[:.](\d{2})/.exec(t);
   if(!m)return 'P';
   let h=+m[1]; if(h<6)h+=12;                        // 1:30 = dopahar
   return h*60+ +m[2]>600?'H':'P';                   // 10:00 ke BAAD = half day
@@ -124,7 +125,7 @@ async function readCells(zip,path){
     const f=/<f[^>]*?(?:\/>|>([\s\S]*?)<\/f>)/.exec(body),v=/<v>([\s\S]*?)<\/v>/.exec(body),t=/<t[^>]*>([\s\S]*?)<\/t>/.exec(body);
     let val=t?unx(t[1]):v?unx(v[1]):null;
     if(/t="s"/.test(attr)&&v)val=strings[+v[1]]; else if(val!==null&&!t&&!/t="(str|e)"/.test(attr))val=Number(val);
-    cells[c+r]={v:val,f:f?(f[1]||''):null};
+    cells[c+r]={v:val,f:f?unx(f[1]||''):null};
   }
   return cells;
 }
@@ -153,28 +154,70 @@ function setCell(xml,ref,inner,type){
     return `<row r="${row}"${a}>${body}</row>`;
   });
 }
+const colStr=n=>{let s='';while(n>0){n--;s=String.fromCharCode(65+(n%26))+s;n=Math.floor(n/26);}return s;};
+function shiftFormula(f,dc,dr){
+  if(!dc&&!dr)return f;
+  return f.replace(/"[^"]*"|(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(!])/g,(all,sc,c,sr,r)=>{
+    if(!c)return all;
+    const cn=colN(c);if(cn>16384||+r>1048576)return all;
+    return sc+(sc?c:colStr(Math.max(1,cn+dc)))+sr+(sr?r:Math.max(1,+r+dr));
+  });
+}
+function expandSharedFormulas(xml){
+  if(!/t="shared"/.test(xml))return xml;
+  const masters={};
+  for(const [,c,r,,body=''] of xml.matchAll(CELL)){
+    const fm=/<f\b([^>]*)>([\s\S]*?)<\/f>/.exec(body);
+    if(fm&&/\bt="shared"/.test(fm[1])&&fm[2].trim()){
+      const si=/\bsi="(\d+)"/.exec(fm[1])?.[1];
+      if(si!==undefined)masters[si]={col:colN(c),row:+r,formula:unx(fm[2])};
+    }
+  }
+  return xml.replace(CELL,(full,c,r,attr,body='')=>{
+    const fm=/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/.exec(body);
+    if(!fm||!/\bt="shared"/.test(fm[1]))return full;
+    const si=/\bsi="(\d+)"/.exec(fm[1])?.[1],m=masters[si];
+    if(!m)return full;
+    const f=shiftFormula(m.formula,colN(c)-m.col,+r-m.row);
+    return `<c r="${c}${r}"${attr}>${body.replace(fm[0],`<f>${f.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</f>`)}</c>`;
+  });
+}
+async function dropCalcChain(zip){
+  zip.remove('xl/calcChain.xml');
+  for(const [p,re] of [
+    ['[Content_Types].xml',/<Override[^>]*PartName="\/xl\/calcChain\.xml"[^>]*\/?>/gi],
+    ['xl/_rels/workbook.xml.rels',/<Relationship[^>]*Target="(?:\/?xl\/)?calcChain\.xml"[^>]*\/?>/gi],
+  ]){const f=zip.file(p);if(f)zip.file(p,(await f.async('string')).replace(re,''));}
+}
 const sheetName=(y,m)=>`${MONTHS[m-1]} ${String(y).slice(2)}`;
+const sheetNum=n=>{const [a,b]=n.trim().split(' ');return (+b+2000)*12+MONTHS.indexOf(a)+1;};
 async function monthSheet(zip,y,m){
   const want=sheetName(y,m),all=await sheets(zip);
   const found=all.find(s=>s.name.trim().toLowerCase()===want.toLowerCase());
   if(found)return found;
-  const src=all[all.length-1],n=all.length+1,path=`xl/worksheets/att${n}.xml`;
-  let xml=await zip.file(src.path).async('string');
-  const cells=await readCells(zip,src.path),{dayCol,staff}=layout(cells);
+  const src=[...all].sort((a,b)=>(sheetNum(b.name)||0)-(sheetNum(a.name)||0))[0]||all[all.length-1];
+  const n=all.length+1,path=`xl/worksheets/att${n}.xml`;
+  let xml=expandSharedFormulas(await zip.file(src.path).async('string'));
+  zip.file(path,xml);
+  const cells=await readCells(zip,path),{dayCol,staff}=layout(cells);
   for(const s of staff)for(const c of Object.values(dayCol))if(cells[c+s.row])xml=setCell(xml,c+s.row,'');
   for(const k in cells)if(/^[BC]1$/.test(k)&&cells[k].v>40000)xml=setCell(xml,k,`<v>${Date.UTC(y,m-1,1)/864e5+25569}</v>`);
   zip.file(path,xml.replace(/ tabSelected="(1|true)"/,''));
+  const wb=await zip.file('xl/workbook.xml').async('string');
+  const sid=Math.max(100,...[...wb.matchAll(/sheetId="(\d+)"/g)].map(x=>+x[1]))+1;
   const edit=async(p,a,b)=>zip.file(p,(await zip.file(p).async('string')).replace(a,b+a));
-  await edit('xl/workbook.xml','</sheets>',`<sheet name="${esc(want)}" sheetId="${100+n}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdA${n}"/>`);
+  await edit('xl/workbook.xml','</sheets>',`<sheet name="${esc(want)}" sheetId="${sid}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdA${n}"/>`);
   await edit('xl/_rels/workbook.xml.rels','</Relationships>',`<Relationship Id="rIdA${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/${path}"/>`);
   await edit('[Content_Types].xml','</Types>',`<Override PartName="/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`);
   return {name:want,path};
 }
 async function writeDay(zip,date,entries,divisor){
   const [y,m,d]=date.split('-').map(Number);
-  const sh=await monthSheet(zip,y,m),cells=await readCells(zip,sh.path),{dayCol,staff}=layout(cells);
+  const sh=await monthSheet(zip,y,m);
+  let xml=expandSharedFormulas(await zip.file(sh.path).async('string'));
+  zip.file(sh.path,xml);
+  const cells=await readCells(zip,sh.path),{dayCol,staff}=layout(cells);
   if(!dayCol[d])throw new Error(`No column for date ${d} in sheet "${sh.name}"`);
-  let xml=await zip.file(sh.path).async('string');
   for(const e of entries)xml=e.mark?setCell(xml,dayCol[d]+e.row,`<is><t>${e.mark}</t></is>`,'inlineStr'):setCell(xml,dayCol[d]+e.row,'');
   const cols=Object.values(dayCol),range=r=>`${cols[0]}${r}:${cols[cols.length-1]}${r}`;
   const div=divisor==='month'?new Date(y,m,0).getDate():30;
@@ -185,8 +228,9 @@ async function writeDay(zip,date,entries,divisor){
     if(s.salary!==null&&cells['AK'+r]?.f==null)xml=setCell(xml,'AK'+r,`<f>AJ${r}/${div}*AI${r}</f>`);
   }
   zip.file(sh.path,xml.replace(/(<f>[\s\S]*?<\/f>)<v>[\s\S]*?<\/v>/g,'$1'));
+  await dropCalcChain(zip);
   let wb=await zip.file('xl/workbook.xml').async('string');
-  wb=/<calcPr/.test(wb)?wb.replace(/<calcPr(?![^>]*fullCalcOnLoad)/,'<calcPr fullCalcOnLoad="1"'):wb.replace('</workbook>','<calcPr fullCalcOnLoad="1"/></workbook>');
+  wb=/<calcPr/.test(wb)?wb.replace(/<calcPr\b([^>]*)/,(_,a)=>'<calcPr'+(a.includes('fullCalcOnLoad')?a.replace(/fullCalcOnLoad="[^"]*"/,'fullCalcOnLoad="1"'):a+' fullCalcOnLoad="1"')):wb.replace('</workbook>','<calcPr fullCalcOnLoad="1"/></workbook>');
   zip.file('xl/workbook.xml',wb);
   return sh.name;
 }
@@ -368,7 +412,7 @@ function review(res,label){
     const m=mark(r.signature,r.inTime);
     const fresh=!found[i].row&&!found[i].near&&words(r.name).length>0;
     const who=select([['','— skip —'],['?','— choose —'],['new','+ Add as NEW joiner'],...staff.map(s=>[s.row,s.name+' ('+s.section.split('/')[0]+')'])],found[i].row||(fresh?'new':found[i].near?'?':''));
-    const mk=select([['','?'],['P','P present'],['H','H half day'],['L','L leave (present)'],['A','A absent (blank)']],m);
+    const mk=select([['','?'],['P','P present'],['H','H half day'],['L','L leave (present)'],['A','A absent']],m);
     const tr=el('tr',{className:!found[i].sure||!m?'w':''},...[r.name,r.inTime||'—',who,mk].map(v=>el('td',{},v)));
     return {name:r.name,who,mk,tr};
   });
@@ -380,7 +424,7 @@ function review(res,label){
   drop.onclick=()=>{batches=batches.filter(x=>x!==b);box.remove();refresh();};
   batches.push(b);$('rev').append(box);
 }
-const PROMPT=`Read this daily attendance document. Its layout, column order, language and wording may differ from site to site: work out from the headings which column is the name, in time and signature or status. Map present to P and absent or leave to L. If it covers several dates, return an empty rows list. Use only the main fully visible page; ignore any neighbouring page. Dates are usually DD/MM/YY. For every row that has a printed or written employee name return the name, the handwritten In Time (HH:MM, "" if empty) and what is in the FIRST Signature column: "blank", "L", "P", "signed" (any signature or other writing) or "unclear" (cannot tell, e.g. L versus signature). Check each row's line carefully so signatures are not shifted to the wrong row. Never guess. Reply with JSON only: {"date":"YYYY-MM-DD","site":"","rows":[{"name":"","inTime":"","signature":""}]}`;
+const PROMPT=`Read this daily attendance document. Its layout, column order, language and wording may differ from site to site: work out from the headings which column is the name, in time and signature or status. If it covers several dates, return an empty rows list. Use only the main fully visible page; ignore any neighbouring page. Dates are usually DD/MM/YY. For every row that has a printed or written employee name return the name, the handwritten In Time (HH:MM, "" if empty) and what is in the FIRST Signature/Status column: "blank" (empty), "A" (written A, AB, Absent, cross/dash meaning absent), "L" (written L or Leave), "P" (written P or Present), "signed" (an actual handwritten signature or initials, NOT the single letter A or L) or "unclear" (cannot tell, e.g. L versus signature). Check each row's line carefully so marks are not shifted to the wrong row. Never guess. Reply with JSON only: {"date":"YYYY-MM-DD","site":"","rows":[{"name":"","inTime":"","signature":""}]}`;
 async function parts(f){
   const n=f.name.toLowerCase();
   if(f.type.startsWith('image/')||/\.(jpe?g|png|webp|gif|bmp|jfif)$/i.test(n))return [{images:[f]}];
