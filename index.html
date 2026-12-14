@@ -17,7 +17,16 @@ h1{font-weight:400;font-size:clamp(32px,6vw,58px);letter-spacing:-.03em;line-hei
 h2{font:12px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;opacity:.65;margin:0 0 12px}
 button,select,input{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:30px;padding:7px 14px;max-width:100%}
 button.go{background:var(--acc);color:#fff;border:0}.x{overflow-x:auto}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;white-space:nowrap}th{font-weight:500;opacity:.6}tr.w{background:var(--warn)}#msg{white-space:pre-wrap;font-weight:600;color:var(--acc)}
-#grid td,#grid th{padding:3px;text-align:center}#grid td:first-child{text-align:left;position:sticky;left:0;background:var(--card)}#grid button{padding:2px;width:26px;border-radius:6px}#grid button.n{background:var(--acc);color:#fff;border-color:var(--acc)}#grid button.s{border:2px solid #1f9d55;background:#d9f2e3;color:#10331f}#grid input{width:90px;padding:2px 6px}
+#grid td,#grid th{padding:3px;text-align:center}#grid td:first-child{text-align:left;position:sticky;left:0;z-index:2;background:var(--card)}#grid button{padding:2px;width:26px;border-radius:6px}#grid button.n{background:var(--acc);color:#fff;border-color:var(--acc)}#grid button.s{border:2px solid #1f9d55;background:#d9f2e3;color:#10331f}#grid input{width:90px;padding:2px 6px}
+#reg .x{max-height:74vh;overflow:auto;position:relative}
+#grid thead th{position:sticky;top:0;z-index:3;background:var(--card);opacity:1;border-bottom:2px solid var(--line)}#grid thead th:first-child{left:0;z-index:4}
+#grid th.day{cursor:pointer;user-select:none;border-radius:6px}#grid th.day:hover{background:#e5e3dc}
+#grid th.day.col-hi{background:var(--acc);color:#fff;opacity:1}
+#grid td.col-hi{background:rgba(244,88,28,.13);box-shadow:inset 2px 0 0 rgba(244,88,28,.45),inset -2px 0 0 rgba(244,88,28,.45)}
+#grid tr.sec th{background:#e7e1d4;color:var(--ink);opacity:1;font-weight:700;padding:8px 10px;border-left:4px solid var(--acc);border-top:2px solid var(--line)}
+#grid tr.subhdr th{background:#f2f0ea;opacity:.85;font-size:12px}#grid tr.subhdr th:first-child{position:sticky;left:0;z-index:2;background:#f2f0ea}
+.over-l{background:#ffd6d6!important;color:#8b0000!important;font-weight:600}
+.ltag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#b91c1c;color:#fff;font-size:11px;font-weight:600}
 #gate{max-width:1100px;margin:auto;padding-top:6vh}#gate h1{font-size:clamp(44px,9vw,84px);margin:0 0 22px}
 #gate .g{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}#gate .k{min-height:230px;box-sizing:border-box;padding:26px;gap:18px}
 #gate .big{font-size:26px;line-height:1.2;letter-spacing:-.02em}#gate .row{display:flex;gap:8px;flex-wrap:wrap}
@@ -31,7 +40,7 @@ button.go{background:var(--acc);color:#fff;border:0}.x{overflow-x:auto}table{bor
 <div class=k><h2>Locked</h2><div class=row><input type=password id=pw autocomplete=off required aria-label=Password placeholder="Enter password"><button class=go>Unlock</button></div><p id=gmsg role=alert></p></div></div></form>
 <main hidden><nav><button data-go=home>Salary</button><button data-go=upload>Upload sheets</button><button data-go=register>Register and save</button><button data-go=settings>Excel file</button><button id=lock>Lock</button></nav>
 <h1 id=top>Staff<br>attendance.</h1><div id=msg>Loading…</div><br>
-<div class=g id=stats><div class="k o"><b id=kp>–</b>Present (last day)</div><div class="k v"><b id=ka>–</b>Absent / Leave</div><div class=k><b id=kh>–</b>Half day</div><div class=k><b id=ks style="font-size:30px">–</b>Salary so far this month</div></div>
+<div class=g id=stats><div class="k o"><b id=kp>–</b>Present (last day)</div><div class="k v"><b id=ka>–</b>Absent</div><div class=k><b id=kh>–</b>Half day</div><div class=k><b id=ks style="font-size:30px">–</b>Salary so far this month</div></div>
 <section id=trend><h2 id=dl2>Daily present count</h2><div id=bars></div></section>
 <section id=desk><h2>Excel file on your computer</h2><p id=dstat>To let Ctrl+S update your Desktop Excel directly, open this as a desktop app from the Claude desktop app.</p><p><button class=go id=inst hidden>Install desktop app</button></p><p id=dform hidden><input id=path size=42> <button class=go id=link>Connect this file</button></p></section>
 <section id=master><h2>Step 1: Upload your master Excel (.xlsx)</h2><input type=file id=xl accept=.xlsx> <button id=dl>Download updated Excel</button></section>
@@ -61,7 +70,7 @@ function mark(sig,inTime){
   let h=+m[1]; if(h<6)h+=12;                        // 1:30 = dopahar
   return h*60+ +m[2]>600?'H':'P';                   // 10:00 ke BAAD = half day
 }
-const dayValue=v=>v==='P'?1:v==='H'?0.5:0;
+const dayValue=v=>v==='P'||v==='L'?1:v==='H'?0.5:0;
 
 /* ---------- name matching (kisi naam ko ratta nahi) ---------- */
 function lev(a,b){const d=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){let p=d[0];d[0]=i;for(let j=1;j<=b.length;j++){const t=d[j];d[j]=Math.min(d[j]+1,d[j-1]+1,p+(a[i-1]!==b[j-1]));p=t;}}return d[b.length];}
@@ -171,7 +180,8 @@ async function writeDay(zip,date,entries,divisor){
   const div=divisor==='month'?new Date(y,m,0).getDate():30;
   for(const s of staff){
     const r=s.row;
-    if(cells['AI'+r]?.f==null)xml=setCell(xml,'AI'+r,`<f>COUNTIF(${range(r)},"P")+0.5*COUNTIF(${range(r)},"H")</f>`);
+    const fAI=cells['AI'+r]?.f;
+    if(fAI==null||(/COUNTIF\([^)]+,"P"\)/i.test(fAI)&&!/"L"/i.test(fAI)))xml=setCell(xml,'AI'+r,`<f>COUNTIF(${range(r)},"P")+COUNTIF(${range(r)},"L")+0.5*COUNTIF(${range(r)},"H")</f>`);
     if(s.salary!==null&&cells['AK'+r]?.f==null)xml=setCell(xml,'AK'+r,`<f>AJ${r}/${div}*AI${r}</f>`);
   }
   zip.file(sh.path,xml.replace(/(<f>[\s\S]*?<\/f>)<v>[\s\S]*?<\/v>/g,'$1'));
@@ -255,7 +265,7 @@ async function docText(zip){                                   // docx ya xlsx
 async function daily(zip,name){
   const sh=(await sheets(zip)).find(s=>s.name===name),c=await readCells(zip,sh.path),{dayCol,staff}=layout(c);
   return Object.entries(dayCol).map(([d,col])=>{const v=staff.map(s=>c[col+s.row]?.v),n=k=>v.filter(x=>x===k).length;
-    return {d:+d,P:n('P'),H:n('H'),off:n('L')+n('A')};}).filter(x=>x.P+x.H+x.off);
+    return {d:+d,P:n('P')+n('L'),H:n('H'),off:n('A')};}).filter(x=>x.P+x.H+x.off);
 }
 
 const PAGES={home:['stats','pay','trend'],upload:['up'],register:['reg','chg'],settings:['desk','master','aibox']};
@@ -341,7 +351,9 @@ async function showSalary(){
   if(!zip)return;
   const r=await salary(zip,$('mon').value,$('div').value);
   table('sal',['Name','Site','P','Half','L','A','Paid days','Monthly','Payable salary'],
-    r.map(s=>el('tr',{className:s.salary===null?'w':''},...[s.name,s.section,s.P,s.H,s.L,s.A,s.paid,s.salary??'salary missing',s.pay??'—'].map(v=>el('td',{textContent:v})))));
+    r.map(s=>el('tr',{className:s.salary===null?'w':''},
+      el('td',{className:s.L>2?'over-l':''},s.name,s.L>2?el('span',{className:'ltag',textContent:s.L+'L'}):''),
+      ...[s.section,s.P,s.H,s.L,s.A,s.paid,s.salary??'salary missing',s.pay??'—'].map(v=>el('td',{textContent:v})))));
   const days=await daily(zip,$('mon').value),last=days[days.length-1];
   $('kp').textContent=last?.P??'–';$('ka').textContent=last?.off??'–';$('kh').textContent=last?.H??'–';
   $('ks').textContent='₹'+Math.round(r.reduce((t,s)=>t+(s.pay||0),0)).toLocaleString('en-IN');
@@ -356,7 +368,7 @@ function review(res,label){
     const m=mark(r.signature,r.inTime);
     const fresh=!found[i].row&&!found[i].near&&words(r.name).length>0;
     const who=select([['','— skip —'],['?','— choose —'],['new','+ Add as NEW joiner'],...staff.map(s=>[s.row,s.name+' ('+s.section.split('/')[0]+')'])],found[i].row||(fresh?'new':found[i].near?'?':''));
-    const mk=select([['','?'],['P','P present'],['H','H half day'],['L','L absent'],['A','A absent (blank)']],m);
+    const mk=select([['','?'],['P','P present'],['H','H half day'],['L','L leave (present)'],['A','A absent (blank)']],m);
     const tr=el('tr',{className:!found[i].sure||!m?'w':''},...[r.name,r.inTime||'—',who,mk].map(v=>el('td',{},v)));
     return {name:r.name,who,mk,tr};
   });
@@ -444,7 +456,11 @@ async function preview(){
   if(t!==ticket)return;
   table('diff',['Name','What changes','Salary before','Salary after'],body.length?body.map(r=>el('tr',{},...r.map(v=>el('td',{textContent:v})))):[el('tr',{},el('td',{colSpan:4,textContent:'No change from what is already in Excel.'}))]);
 }
-let shown=new Set();                                  // abhi upload hui entries: date|row
+let shown=new Set(),activeDay=null;                      // abhi upload hui entries: date|row
+function pickDay(d){
+  activeDay=activeDay===d?null:d;
+  $('grid').querySelectorAll('[data-day]').forEach(e=>e.classList.toggle('col-hi',+e.dataset.day===activeDay));
+}
 async function grid(){
   const ph=fromPhoto(),m=$('mon').value,cur=await cellsOf(zip,m),days=Object.keys(cur.dayCol).map(Number);
   $('month').textContent=m;let last;
@@ -453,23 +469,36 @@ async function grid(){
   const fresh=Object.keys(ph).filter(k=>{const [d,r]=k.split('|');return monthOf(d)===m&&(cur.c[cur.dayCol[+d.slice(8)]+r]?.v||'')!==ph[k];}).length;
   const n=Object.keys(ph).filter(k=>monthOf(k.split('|')[0])===m).length;
   $('sum').textContent=n?(fresh?fresh+' new entries from your sheets are NOT SAVED yet (orange). Press Ctrl+S.':'All '+n+' entries in your sheets are already in Excel, so nothing changes.')+(n-fresh&&fresh?' '+(n-fresh)+' were already there (green).':''):'';
-  table('grid',['Name',...days,'Present days','Monthly salary','Salary earned'],list.flatMap(s=>{
-    const vals=[],tot=el('td'),net=el('td'),inp=el('input',{type:'number',min:0,value:pay[s.row]??s.salary??''});
-    const sumUp=()=>{const paid=vals.reduce((t,f)=>t+dayValue(f()),0);tot.textContent=paid;
-      net.textContent=inp.value===''?'salary missing':'₹'+(Math.round(inp.value/div*paid*100)/100).toLocaleString('en-IN');};
-    const cells=days.map(d=>{const key=iso(m,d)+'|'+s.row,base=cur.c[cur.dayCol[d]+s.row]?.v||'';
-      const val=()=>key in edits?edits[key]:key in ph?ph[key]:base,cls=()=>val()!==base?'n':shown.has(key)?'s':'';
-      vals.push(val);
-      const btn=el('button',{textContent:val()||'·',className:cls()});
-      btn.onclick=()=>{const order=['','P','H','L','A'],v=order[(order.indexOf(val())+1)%5];
-        if(v===base&&!(key in ph))delete edits[key];else edits[key]=v;btn.textContent=v||'·';btn.className=cls();sumUp();preview();};
-      return el('td',{},btn);});
-    inp.onchange=()=>{pay[s.row]=inp.value;sumUp();preview();};
-    sumUp();
-    const tr=el('tr',{},el('td',{textContent:s.name,style:/\(NEW/.test(s.name)?'background:var(--warn)':''}),...cells,tot,el('td',{},inp),net);
-    if(s.section===last)return [tr];last=s.section;
-    return [el('tr',{},el('th',{colSpan:days.length+4,style:'text-align:left'},el('span',{textContent:s.section,style:'position:sticky;left:0'}))),tr];
-  }));
+  const hdrRow=(cls='')=>el('tr',{className:cls},
+    el('th',{textContent:'Name',style:'text-align:left'}),
+    ...days.map(d=>{const h=el('th',{textContent:d,title:'Click to highlight column '+d,className:'day'+(activeDay===d?' col-hi':'')});h.dataset.day=d;h.onclick=()=>pickDay(d);return h;}),
+    ...['Present days','Monthly salary','Salary earned'].map(t=>el('th',{textContent:t})));
+  $('grid').replaceChildren(
+    el('thead',{},hdrRow()),
+    el('tbody',{},...list.flatMap(s=>{
+      const vals=[],tot=el('td'),net=el('td'),inp=el('input',{type:'number',min:0,value:pay[s.row]??s.salary??''});
+      const lTag=el('span',{className:'ltag',hidden:true});
+      const nameTd=el('td',{style:/\(NEW/.test(s.name)?'background:var(--warn)':''},s.name,lTag);
+      const sumUp=()=>{
+        const paid=vals.reduce((t,f)=>t+dayValue(f()),0);tot.textContent=paid;
+        net.textContent=inp.value===''?'salary missing':'₹'+(Math.round(inp.value/div*paid*100)/100).toLocaleString('en-IN');
+        const lc=vals.filter(f=>f()==='L').length;
+        nameTd.classList.toggle('over-l',lc>2);
+        lTag.hidden=lc<=2;if(lc>2)lTag.textContent=lc+'L';
+      };
+      const cells=days.map(d=>{const key=iso(m,d)+'|'+s.row,base=cur.c[cur.dayCol[d]+s.row]?.v||'';
+        const val=()=>key in edits?edits[key]:key in ph?ph[key]:base,cls=()=>val()!==base?'n':shown.has(key)?'s':'';
+        vals.push(val);
+        const btn=el('button',{textContent:val()||'·',className:cls()});
+        btn.onclick=()=>{const order=['','P','H','L','A'],v=order[(order.indexOf(val())+1)%5];
+          if(v===base&&!(key in ph))delete edits[key];else edits[key]=v;btn.textContent=v||'·';btn.className=cls();sumUp();preview();};
+        const td=el('td',{className:activeDay===d?'col-hi':''},btn);td.dataset.day=d;return td;});
+      inp.onchange=()=>{pay[s.row]=inp.value;sumUp();preview();};
+      sumUp();
+      const tr=el('tr',{},nameTd,...cells,tot,el('td',{},inp),net);
+      if(s.section===last)return [tr];last=s.section;
+      return [el('tr',{className:'sec'},el('th',{colSpan:days.length+4,style:'text-align:left'},el('span',{textContent:s.section,style:'position:sticky;left:8px'}))),hdrRow('subhdr'),tr];
+    })));
 }
 async function commit(){
   if(!zip)return;const ch=changes();
