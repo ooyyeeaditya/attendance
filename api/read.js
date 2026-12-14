@@ -22,7 +22,7 @@ async function readBody(req) {
 function detectProvider(key, hint) {
   if (hint && hint !== 'auto') return hint;
   if (key.startsWith('sk-ant-')) return 'anthropic';
-  if (key.startsWith('AIza')) return 'gemini';
+  if (key.startsWith('AIza') || key.startsWith('AQ.')) return 'gemini';
   if (key.startsWith('sk-')) return 'openai';
   return null;
 }
