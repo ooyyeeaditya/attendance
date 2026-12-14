@@ -247,6 +247,44 @@ async function monthSheet(zip,y,m){
   await edit('[Content_Types].xml','</Types>',`<Override PartName="/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`);
   return {name:want,path};
 }
+function colStyle(xml,col){
+  return new RegExp(`<c r="${col}\\d+"[^>]*\\bs="(\\d+)"`).exec(xml)?.[1]||null;
+}
+function ensureSheetFormulas(xml,cells,dayCol,staff,y,m,divisor){
+  const cols=Object.values(dayCol);if(!cols.length||!staff.length)return xml;
+  const range=r=>`${cols[0]}${r}:${cols[cols.length-1]}${r}`;
+  const div=divisor==='month'?new Date(y,m,0).getDate():30;
+  const sAI=colStyle(xml,'AI'),sAK=colStyle(xml,'AK')||colStyle(xml,'AJ');
+  const setF=(col,r,f,st)=>{
+    const ref=col+r,had=new RegExp(`<c r="${ref}"`).test(xml);
+    xml=setCell(xml,ref,`<f>${f}</f>`);
+    if(!had&&st)xml=xml.replace(new RegExp(`<c r="${ref}"`),`<c r="${ref}" s="${st}"`);
+  };
+  const groups=[];let cur=null;
+  for(const s of staff){
+    const r=s.row;
+    const fAI=cells['AI'+r]?.f;
+    if(!fAI||(/COUNTIF\([^)]+,"P"\)/i.test(fAI)&&!/"L"/i.test(fAI)))setF('AI',r,`COUNTIF(${range(r)},"P")+COUNTIF(${range(r)},"L")+0.5*COUNTIF(${range(r)},"H")`,sAI);
+    const fAK=cells['AK'+r]?.f;
+    if(!fAK||/^AJ\d+\/\d+\*AI\d+$/i.test(fAK))setF('AK',r,`AJ${r}/${div}*AI${r}`,sAK);
+    if(!cur||cur.section!==s.section){cur={section:s.section,first:r,last:r};groups.push(cur);}else cur.last=r;
+  }
+  const secRanges=[];
+  for(const g of groups){
+    secRanges.push(`AK${g.first}:AK${g.last}`);
+    const sr=g.last+1;
+    if(new RegExp(`<row r="${sr}"`).test(xml)&&!String(cells['B'+sr]?.v??'').trim()&&!cells['AK'+sr]?.f){
+      setF('AK',sr,`SUM(AK${g.first}:AK${g.last})`,colStyle(xml,'AK')||sAK);
+    }
+  }
+  const totRow=Object.keys(cells).filter(k=>/^B\d+$/.test(k)&&/^total$/i.test(String(cells[k].v??'').trim())).map(k=>+k.slice(1))[0];
+  if(totRow&&secRanges.length){
+    if(!cells['AK'+totRow]?.f)setF('AK',totRow,`SUM(${secRanges.join(',')})`,sAK);
+    if(!cells['AJ'+totRow]?.f)setF('AJ',totRow,`SUM(${secRanges.map(x=>x.replace(/AK/g,'AJ')).join(',')})`,colStyle(xml,'AJ'));
+    if(!cells['AI'+totRow]?.f)setF('AI',totRow,`SUM(${secRanges.map(x=>x.replace(/AK/g,'AI')).join(',')})`,sAI);
+  }
+  return xml.replace(/(<f>[\s\S]*?<\/f>)<v>[\s\S]*?<\/v>/g,'$1');
+}
 async function writeDay(zip,date,entries,divisor){
   const [y,m,d]=date.split('-').map(Number);
   const sh=await monthSheet(zip,y,m);
@@ -255,15 +293,8 @@ async function writeDay(zip,date,entries,divisor){
   const cells=await readCells(zip,sh.path),{dayCol,staff}=layout(cells);
   if(!dayCol[d])throw new Error(`No column for date ${d} in sheet "${sh.name}"`);
   for(const e of entries)xml=e.mark?setCell(xml,dayCol[d]+e.row,`<is><t>${e.mark}</t></is>`,'inlineStr'):setCell(xml,dayCol[d]+e.row,'');
-  const cols=Object.values(dayCol),range=r=>`${cols[0]}${r}:${cols[cols.length-1]}${r}`;
-  const div=divisor==='month'?new Date(y,m,0).getDate():30;
-  for(const s of staff){
-    const r=s.row;
-    const fAI=cells['AI'+r]?.f;
-    if(fAI==null||(/COUNTIF\([^)]+,"P"\)/i.test(fAI)&&!/"L"/i.test(fAI)))xml=setCell(xml,'AI'+r,`<f>COUNTIF(${range(r)},"P")+COUNTIF(${range(r)},"L")+0.5*COUNTIF(${range(r)},"H")</f>`);
-    if(s.salary!==null&&cells['AK'+r]?.f==null)xml=setCell(xml,'AK'+r,`<f>AJ${r}/${div}*AI${r}</f>`);
-  }
-  zip.file(sh.path,xml.replace(/(<f>[\s\S]*?<\/f>)<v>[\s\S]*?<\/v>/g,'$1'));
+  xml=ensureSheetFormulas(xml,cells,dayCol,staff,y,m,divisor);
+  zip.file(sh.path,xml);
   await dropCalcChain(zip);
   zip.file('xl/workbook.xml',fixCalcPr(await zip.file('xl/workbook.xml').async('string')));
   return sh.name;
@@ -431,8 +462,15 @@ async function open(data,opts){
   if(!staff.length)throw new Error('No staff list found in this Excel');
   const now=new Date(),nowNum=now.getFullYear()*12+now.getMonth()+1;
   const cur=list.find(s=>sheetNum(s.name)===nowNum)||latestSheet;
+  let filled=false;
+  const pm=parseMonth(cur.name);
+  if(pm){
+    const orig=await zip.file(cur.path).async('string'),cCells=await readCells(zip,cur.path),cLay=layout(cCells);
+    const next=ensureSheetFormulas(orig,cCells,cLay.dayCol,cLay.staff,pm.y,pm.m,$('div').value);
+    if(next!==orig){zip.file(cur.path,next);await dropCalcChain(zip);zip.file('xl/workbook.xml',fixCalcPr(await zip.file('xl/workbook.xml').async('string')));filled=true;}
+  }
   syncMonths(list,cur.name);
-  await showSalary();await grid();return made||healed;
+  await showSalary();await grid();return made||healed||filled;
 }
 async function showSalary(){
   if(!zip)return;
