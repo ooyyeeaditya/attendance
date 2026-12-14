@@ -49,7 +49,7 @@ button.go{background:var(--acc);color:#fff;border:0}.x{overflow-x:auto}table{bor
 <p>Drag and drop attendance sheets anywhere on this page, or choose files. You can add several sites at once.</p><div id=aibanner hidden style="background:var(--warn);padding:12px 14px;border-radius:14px;margin:10px 0"><b>AI reader needs an API key:</b> Add <code>GEMINI_API_KEY</code> (or <code>ANTHROPIC_API_KEY</code> / <code>OPENAI_API_KEY</code>) in Vercel Environment Variables, or <button id=aiopen type=button class=go style="padding:4px 12px">Paste API key in Settings</button></div><div id=rev></div></section>
 <section id=chg hidden><h2>Changes waiting to be saved</h2><div class=x><table id=diff></table></div><p><button class=go id=save>Save (Ctrl+S)</button> <button id=drop>Discard</button></p></section>
 <section id=pay><h2>Monthly salary</h2><select id=mon></select> <select id=div><option value=30>Salary ÷ 30 (as in your Excel)</option><option value=month>Salary ÷ days in month</option></select><div class=x><table id=sal></table></div></section>
-<section id=reg><p id=sum style="font-weight:600"></p><p><button class=go id=save2 hidden>Save (Ctrl+S)</button></p><h2><span id=month></span> register: tap a day to change it (P → H → L → A → blank), or edit monthly salary</h2><div class=x><table id=grid></table></div></section>
+<section id=reg><p id=sum style="font-weight:600"></p><p><button class=go id=save2 hidden>Save (Ctrl+S)</button></p><h2><select id=mon2 style="margin-right:8px"></select><span id=month></span> register: tap a day to change it (P → H → L → A → blank), or edit monthly salary</h2><div class=x><table id=grid></table></div></section>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
@@ -110,7 +110,7 @@ function matchNames(names,staff,site,alias={}){
 /* ---------- xlsx: sirf zaroori cells badalte hain, format waisa hi ---------- */
 async function sheets(zip){
   const wb=await zip.file('xl/workbook.xml').async('string'),rel=await zip.file('xl/_rels/workbook.xml.rels').async('string');
-  return [...wb.matchAll(/<sheet [^>]*\/>/g)].map(m=>{
+  return [...wb.matchAll(/<sheet\b[^>]*>/g)].map(m=>{
     const name=unx(/name="([^"]*)"/.exec(m[0])[1]),id=/r:id="([^"]*)"/.exec(m[0])[1];
     const tag=[...rel.matchAll(/<Relationship [^>]*>/g)].map(x=>x[0]).find(t=>t.includes(`Id="${id}"`));
     let t=/Target="([^"]*)"/.exec(tag)[1].replace(/^\//,''); if(!t.startsWith('xl/'))t='xl/'+t;
@@ -190,12 +190,21 @@ async function dropCalcChain(zip){
   ]){const f=zip.file(p);if(f)zip.file(p,(await f.async('string')).replace(re,''));}
 }
 const sheetName=(y,m)=>`${MONTHS[m-1]} ${String(y).slice(2)}`;
-const sheetNum=n=>{const [a,b]=n.trim().split(' ');return (+b+2000)*12+MONTHS.indexOf(a)+1;};
+function parseMonth(name){
+  const m=/^([a-z]+)[-\s']+(\d{2,4})$/i.exec(String(name||'').trim());
+  if(!m)return null;
+  const idx=MONTHS.findIndex(x=>x.toLowerCase().startsWith(m[1].toLowerCase().slice(0,3)));
+  if(idx<0)return null;
+  const y=+m[2]<100?2000+ +m[2]:+m[2];
+  return {y,m:idx+1,num:y*12+idx+1};
+}
+const sheetNum=n=>parseMonth(n)?.num||0;
+const sortedSheets=async z=>(await sheets(z)).slice().sort((a,b)=>(sheetNum(a.name)||1e9)-(sheetNum(b.name)||1e9));
 async function monthSheet(zip,y,m){
   const want=sheetName(y,m),all=await sheets(zip);
-  const found=all.find(s=>s.name.trim().toLowerCase()===want.toLowerCase());
+  const found=all.find(s=>{const p=parseMonth(s.name);return p?(p.y===y&&p.m===m):s.name.trim().toLowerCase()===want.toLowerCase();});
   if(found)return found;
-  const src=[...all].sort((a,b)=>(sheetNum(b.name)||0)-(sheetNum(a.name)||0))[0]||all[all.length-1];
+  const src=[...all].sort((a,b)=>sheetNum(b.name)-sheetNum(a.name))[0]||all[all.length-1];
   const n=all.length+1,path=`xl/worksheets/att${n}.xml`;
   let xml=expandSharedFormulas(await zip.file(src.path).async('string'));
   zip.file(path,xml);
@@ -271,7 +280,7 @@ async function addStaff(zip,y,m,people){                  // appended at the bot
 }
 async function salary(zip,name,divisor){
   const sh=(await sheets(zip)).find(s=>s.name===name),cells=await readCells(zip,sh.path),{dayCol,staff}=layout(cells);
-  const m=MONTHS.findIndex(x=>name.startsWith(x))+1,div=divisor==='month'?new Date(2000+ +name.split(' ')[1],m,0).getDate():30;
+  const pm=parseMonth(name),div=divisor==='month'&&pm?new Date(pm.y,pm.m,0).getDate():30;
   return staff.map(s=>{const v=Object.values(dayCol).map(c=>cells[c+s.row]?.v);
     const n=k=>v.filter(x=>x===k).length,paid=v.reduce((t,x)=>t+dayValue(x),0);
     return {...s,P:n('P'),H:n('H'),L:n('L'),A:n('A'),paid,pay:s.salary===null?null:Math.round(s.salary/div*paid*100)/100};});
@@ -286,14 +295,14 @@ async function apply(zip,ch,pay,month,divisor,people=[]){  // ch: {date,row,mark
   if(Object.keys(pay).length){const sh=(await sheets(zip)).find(s=>s.name===month);let x=await zip.file(sh.path).async('string');
     for(const r in pay)x=setCell(x,'AJ'+r,pay[r]===''?'':`<v>${+pay[r]}</v>`);zip.file(sh.path,x);}
   const by={};for(const c of ch)(by[c.date]??=[]).push(c);
-  if(!ch.length&&Object.keys(pay).length){const s=(await sheets(zip)).find(s=>s.name===month),[m,y]=s.name.split(' ');by[`20${y}-${MONTHS.indexOf(m)+1}-1`]=[];}
+  if(!ch.length&&Object.keys(pay).length){const pm=parseMonth(month);if(pm)by[`${pm.y}-${pm.m}-1`]=[];}
   for(const d in by)await writeDay(zip,d,by[d],divisor);
   return added;
 }
 async function autoMonth(zip,today,divisor){            // naya mahina = nayi tab
   const y=today.getFullYear(),m=today.getMonth()+1,all=await sheets(zip);
-  const num=n=>{const [a,b]=n.trim().split(' ');return (+b+2000)*12+MONTHS.indexOf(a)+1;};
-  if(!(y*12+m>Math.max(...all.map(s=>num(s.name)).filter(Number.isFinite))))return null;
+  const nums=all.map(s=>sheetNum(s.name)).filter(Boolean);
+  if(!nums.length||!(y*12+m>Math.max(...nums)))return null;
   return writeDay(zip,`${y}-${m}-1`,[],divisor);
 }
 /* ---------- koi bhi document -> text ---------- */
@@ -380,16 +389,24 @@ async function persist(){
   const file=await zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
   await doc.set(await seal({alias,done,div:$('div').value,name:fileName},file));return true;
 }
+function syncMonths(list,pick){
+  for(const id of ['mon','mon2'])$(id).replaceChildren(...list.map(s=>el('option',{textContent:s.name})));
+  const set=v=>{if(v)$('mon').value=$('mon2').value=v;};
+  set(pick);
+  return set;
+}
 async function open(data,opts){
   zip=await JSZip.loadAsync(data,opts);
   const made=await autoMonth(zip,new Date(),$('div').value);
-  const all=await sheets(zip);
-  staff=layout(await readCells(zip,all[all.length-1].path)).staff;
+  const all=await sortedSheets(zip),dated=all.filter(s=>sheetNum(s.name)>0);
+  const list=dated.length?dated:all;
+  const latestSheet=list[list.length-1];
+  staff=layout(await readCells(zip,latestSheet.path)).staff;
   if(!staff.length)throw new Error('No staff list found in this Excel');
-  $('mon').replaceChildren(...all.map(s=>el('option',{textContent:s.name})));
-  let latest=all[all.length-1].name;
-  for(const s of [...all].reverse())if((await daily(zip,s.name)).length){latest=s.name;break;}
-  $('mon').value=latest;await showSalary();await grid();return made;
+  const now=new Date(),nowNum=now.getFullYear()*12+now.getMonth()+1;
+  const cur=list.find(s=>sheetNum(s.name)===nowNum)||latestSheet;
+  syncMonths(list,cur.name);
+  await showSalary();await grid();return made;
 }
 async function showSalary(){
   if(!zip)return;
@@ -457,7 +474,7 @@ async function addFiles(list){
   }
   busy=false;
   const d=batches.find(b=>b.date.value)?.date.value;
-  if(d&&[...$('mon').options].some(o=>o.value===monthOf(d)))$('mon').value=monthOf(d);
+  if(d){const mo=monthOf(d);if([...$('mon').options].some(o=>o.value===mo))$('mon').value=$('mon2').value=mo;}
   await refresh();
   say((ok?ok+' sheet(s) read. New entries are highlighted in the register. Check them, then press Ctrl+S.':'Nothing was read.')+(failed.length?'\nCould not read: '+failed.join(', ')+'. Add these again.':''));
   const unsure=batches.some(b=>b.rows.some(r=>r.tr.className==='w'));
@@ -469,8 +486,8 @@ addEventListener('dragover',e=>{e.preventDefault();$('up').classList.add('over')
 addEventListener('dragleave',e=>{if(!e.relatedTarget)$('up').classList.remove('over');});
 addEventListener('drop',e=>{e.preventDefault();$('up').classList.remove('over');addFiles(e.dataTransfer.files);});
 let edits={},pay={},ticket=0;
-const iso=(m,d)=>{const [n,y]=m.split(' ');return `20${y}-${String(MONTHS.indexOf(n)+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;};
-const monthOf=d=>sheetName(+d.slice(0,4),+d.slice(5,7));
+const iso=(m,d)=>{const pm=parseMonth(m);return pm?`${pm.y}-${String(pm.m).padStart(2,'0')}-${String(d).padStart(2,'0')}`:'';};
+const monthOf=d=>{const y=+d.slice(0,4),m=+d.slice(5,7),opt=[...($('mon')?.options||[])].find(o=>{const p=parseMonth(o.value);return p&&p.y===y&&p.m===m;});return opt?opt.value:sheetName(y,m);};
 const clone=async()=>JSZip.loadAsync(await zip.generateAsync({type:'uint8array'}));
 function joiners(){
   const map={};
@@ -509,7 +526,7 @@ async function grid(){
   const ph=fromPhoto(),m=$('mon').value,cur=await cellsOf(zip,m),days=Object.keys(cur.dayCol).map(Number);
   $('month').textContent=m;let last;
   for(const k in ph)shown.add(k);
-    const list=cur.staff,div=$('div').value==='month'?new Date(+iso(m,1).slice(0,4),+iso(m,1).slice(5,7),0).getDate():30;
+  const pm=parseMonth(m),list=cur.staff,div=$('div').value==='month'&&pm?new Date(pm.y,pm.m,0).getDate():30;
   const fresh=Object.keys(ph).filter(k=>{const [d,r]=k.split('|');return monthOf(d)===m&&(cur.c[cur.dayCol[+d.slice(8)]+r]?.v||'')!==ph[k];}).length;
   const n=Object.keys(ph).filter(k=>monthOf(k.split('|')[0])===m).length;
   $('sum').textContent=n?(fresh?fresh+' new entries from your sheets are NOT SAVED yet (orange). Press Ctrl+S.':'All '+n+' entries in your sheets are already in Excel, so nothing changes.')+(n-fresh&&fresh?' '+(n-fresh)+' were already there (green).':''):'';
@@ -570,7 +587,7 @@ async function commit(){
     const show=ch.length?monthOf(ch[0].date):people.length?monthOf(people[0].marks[0].date):month;
     added.forEach(k=>shown.add(k));
     edits={};pay={};batches=[];$('rev').replaceChildren();
-    await open(await z.generateAsync({type:'uint8array'}));$('mon').value=show;await refresh();
+    await open(await z.generateAsync({type:'uint8array'}));$('mon').value=$('mon2').value=show;await refresh();
     const stored=await persist();
     if(linked)say('Saved ✓ '+(handle?fileName:'Your Desktop Excel')+' is updated.');
     else{say(stored?'Saved ✓ To update your computer file, save the download over it.':'Updated, but this view cannot store it. Keep the download.');
@@ -602,7 +619,22 @@ $('dl').onclick=async()=>{
   if(!zip||!downloads)return say(zip?'Download is not available in this view.':'Upload the Excel first.');
   try{await downloads.save({filename:fileName,data:await zip.generateAsync({type:'blob',compression:'DEFLATE'})});}catch(err){say('Download failed: '+err.code);}
 };
-$('mon').onchange=async()=>{pay={};await refresh();};$('div').onchange=async()=>{if(zip){await refresh();say('Divisor changed. It applies to Excel from the next save.');}};
+const onMonthChange=async v=>{$('mon').value=$('mon2').value=v;pay={};await refresh();};
+$('mon').onchange=()=>onMonthChange($('mon').value);
+$('mon2').onchange=()=>onMonthChange($('mon2').value);
+$('div').onchange=async()=>{if(zip){await refresh();say('Divisor changed. It applies to Excel from the next save.');}};
+async function ensureCurrentMonth(){
+  if(!zip||busy)return;
+  const made=await autoMonth(zip,new Date(),$('div').value);
+  if(!made)return;
+  const all=await sortedSheets(zip),dated=all.filter(s=>sheetNum(s.name)>0),list=dated.length?dated:all;
+  staff=layout(await readCells(zip,list[list.length-1].path)).staff;
+  syncMonths(list,made);
+  await refresh();await persist();
+  say('New month sheet added automatically: '+made);
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)ensureCurrentMonth();});
+addEventListener('focus',()=>ensureCurrentMonth());
 for(const id of ['master','aibox','pay','trend','up','reg','chg','desk'])document.querySelector('main').append($(id));
 document.querySelectorAll('nav button[data-go]').forEach(b=>b.onclick=()=>show(b.dataset.go));show('home');
 $('link').onclick=async()=>{try{await loadDisk();say('Desktop Excel connected.');show('home');}catch(err){say('Could not open that file: '+(err.message||err.code)+'. Check the path.');}};
